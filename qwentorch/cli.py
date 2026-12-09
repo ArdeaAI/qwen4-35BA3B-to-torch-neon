@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig
+from qwentorch.engine.generate import generate_from_run
 from qwentorch.engine.pretrain import PretrainStepMetrics, run_pretrain
 
 _MODEL_PRESETS = ("tiny", "small", "micro", "qwen4-35b-a3b")
@@ -35,7 +36,7 @@ def build_prompt_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run", default=None, help="Run ID under ./models/ (defaults to latest run).")
     parser.add_argument("--max-tokens", type=int, default=128, help="Maximum new tokens to generate (default: 128).")
     parser.add_argument("--temperature", type=float, default=0.8, help="Sampling temperature; 0 for greedy (default: 0.8).")
-    parser.add_argument("--top-k", type=int, default=40, help="Top-k sampling filter (default: 40).")
+    parser.add_argument("--top-k", type=int, default=40, help="Top-k sampling filter; 0 disables (default: 40).")
     parser.add_argument("--top-p", type=float, default=0.95, help="Nucleus sampling probability mass (default: 0.95).")
     parser.add_argument("--seed", type=int, default=None, help="Optional sampling seed.")
     parser.add_argument("--device", default="auto", help="Execution device: auto, mps, cuda, or cpu (default: auto).")
@@ -100,13 +101,37 @@ def prompt_main(argv: Sequence[str] | None = None) -> int:
     config = GenerateConfig(
         max_new_tokens=args.max_tokens,
         temperature=args.temperature,
-        top_k=args.top_k,
+        top_k=None if args.top_k == 0 else args.top_k,
         top_p=args.top_p,
         seed=args.seed,
         device=args.device,
     )
-    print(f"Prompt generation engine is scheduled for Phase 5 (prompt={args.text!r}, max_new_tokens={config.max_new_tokens}).", file=sys.stderr)
-    return 2
+
+    prompt_emitted = False
+
+    def _stream(chunk: str) -> None:
+        nonlocal prompt_emitted
+        if not prompt_emitted:
+            sys.stdout.write(args.text)
+            prompt_emitted = True
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+
+    try:
+        result = generate_from_run(args.text, config, run_id=args.run, on_token=_stream)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if not prompt_emitted:
+        sys.stdout.write(args.text)
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+    print(
+        f"[run={result.run_id} | generated={len(result.generated_token_ids)} tokens | {result.tokens_per_sec:.1f} tok/s | eos={result.stopped_on_eos}]",
+        file=sys.stderr,
+    )
+    return 0
 
 
 def posttrain_main(argv: Sequence[str] | None = None) -> int:
