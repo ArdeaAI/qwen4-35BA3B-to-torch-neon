@@ -11,6 +11,7 @@ requires-python = ">=3.14"
 dependencies = [
     "matplotlib",
     "poethepoet",
+    "pyratatui>=0.3.0",
     "pytest",
     "ruff",
     "tiktoken",

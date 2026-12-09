@@ -13,7 +13,6 @@ from qwentorch.config import (
     Qwen4Config,
     build_hybrid_layer_types,
 )
-from qwentorch.main import main as app_main
 from qwentorch.runs import (
     create_run_paths,
     latest_run,
@@ -156,8 +155,3 @@ def test_create_list_and_latest_runs(tmp_path: Path) -> None:
     assert [run.run_id for run in runs] == [second.run_id, first.run_id]
     assert latest_run(models_root=models_root, results_root=results_root) == second
     assert resolve_run_paths(first.run_id, models_root=models_root, results_root=results_root) == first
-
-
-def test_cli_entry_points_validate_and_report_unimplemented_phase(capsys: pytest.CaptureFixture[str]) -> None:
-    assert app_main([]) == 2
-    assert "Phase 7" in capsys.readouterr().err

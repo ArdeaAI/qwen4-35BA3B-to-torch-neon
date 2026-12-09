@@ -1,8 +1,9 @@
 """Entry point for `uv run app` (Ratatui TUI)."""
 
 import argparse
-import sys
 from collections.abc import Sequence
+
+from qwentorch.tui.app import run_tui
 
 
 def build_app_parser() -> argparse.ArgumentParser:
@@ -11,8 +12,7 @@ def build_app_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     build_app_parser().parse_args(argv)
-    print("Ratatui TUI is scheduled for Phase 7.", file=sys.stderr)
-    return 2
+    return run_tui()
 
 
 if __name__ == "__main__":

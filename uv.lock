@@ -867,6 +867,20 @@ wheels = [
 ]
 
 [[package]]
+name = "pyratatui"
+version = "0.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/89/17efc06e6e137051ce46cf0a67bf1842d112fd14f5ab3e310f6f57d5cc8a/pyratatui-0.3.0.tar.gz", hash = "sha256:6ac8f98f041a1b8e06bb56065fc9aeb3904941ff830a0ba9bf7a512ae9981d95", size = 84083, upload-time = "2026-09-17T12:44:03.787Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7d/d3/2fc9766bdba80c3593cc4a2cbc136a07e895a431f07a52f40d85dc06fe28/pyratatui-0.3.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:192636d9e9391987b1a4121d7d0c207f33e338d16f6cdeddf83f49eeb5908f73", size = 735924, upload-time = "2026-09-17T12:43:54.343Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/88/e2c11b8e2f7b22c070f15f810ba86e4e52dbca2fe0c045497a67b282fe77/pyratatui-0.3.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:8ff37d261faef28402216701dd9a8acdc47baad2fcd219db04ae398af0eb60ac", size = 695085, upload-time = "2026-09-17T12:43:56.069Z" },
+    { url = "https://files.pythonhosted.org/packages/23/ae/9e834682fed6d095984ad6258ec186da6be6ce5553795adbced77848dc38/pyratatui-0.3.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:dae567c33161606b6d82a0c8755994778ac834e4288a58959af651e04b7acfe0", size = 748166, upload-time = "2026-09-17T12:43:57.527Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/10/37c21aada277b103275156390e5ed5601cf42f5a89fa70f7c112c0929827/pyratatui-0.3.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:316f15d7428d60f88dcf8de7b403ca40e09912500d299dc3ed80fa2d28ff0728", size = 893286, upload-time = "2026-09-17T12:43:58.973Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/1f/a9b0814992090771fb61bc504066b16285c788faceb151b5ae0f952edd72/pyratatui-0.3.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a8240ae0bae0720ca8598023886000f72d48e4c395d01a9ac923f192555badfc", size = 958230, upload-time = "2026-09-17T12:44:00.784Z" },
+    { url = "https://files.pythonhosted.org/packages/31/75/e0ba42f28d3d36f3f72da160dd9c5d21e1d5a5db06acbf055abfc3a06c49/pyratatui-0.3.0-cp310-abi3-win_amd64.whl", hash = "sha256:9d8496ad7dd0c73cab67cccf7535c1d3bea1300aef16beae69a1ec1598c9d84b", size = 662308, upload-time = "2026-09-17T12:44:02.376Z" },
+]
+
+[[package]]
 name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
@@ -945,6 +959,7 @@ source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },
     { name = "poethepoet" },
+    { name = "pyratatui" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "tiktoken" },
@@ -956,6 +971,7 @@ dependencies = [
 requires-dist = [
     { name = "matplotlib" },
     { name = "poethepoet" },
+    { name = "pyratatui", specifier = ">=0.3.0" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "tiktoken" },
