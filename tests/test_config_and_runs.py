@@ -69,6 +69,8 @@ def test_build_hybrid_layer_types_rejects_non_positive() -> None:
     [
         ({"num_attention_heads": 5, "num_key_value_heads": 2}, "divisible"),
         ({"indexer_kv_heads": 2}, "indexer_kv_heads"),
+        ({"indexer_head_dim": 4}, "indexer_head_dim"),
+        ({"indexer_budget": 1, "indexer_compress_ratio": 2}, "indexer_budget"),
         ({"mrope_section": (1, 1, 1)}, "mrope_section"),
         ({"head_dim": 6, "partial_rotary_factor": 0.5, "mrope_section": None}, "even"),
         ({"num_experts": 4, "num_experts_per_tok": 5}, "num_experts_per_tok"),

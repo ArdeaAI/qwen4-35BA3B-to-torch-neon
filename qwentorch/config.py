@@ -162,10 +162,12 @@ class Qwen4Config:
             raise ValueError(f"Qwen4 QSA indexer requires indexer_kv_heads == 1, got {self.indexer_kv_heads}.")
         if self.indexer_head_dim <= 0:
             raise ValueError(f"indexer_head_dim must be positive, got {self.indexer_head_dim}.")
+        if self.indexer_head_dim < rotary_dim:
+            raise ValueError(f"indexer_head_dim ({self.indexer_head_dim}) must be >= rotary_dim ({rotary_dim}).")
         if self.indexer_compress_ratio <= 0:
             raise ValueError(f"indexer_compress_ratio must be positive, got {self.indexer_compress_ratio}.")
-        if self.indexer_budget <= 0:
-            raise ValueError(f"indexer_budget must be positive, got {self.indexer_budget}.")
+        if self.indexer_budget < self.indexer_compress_ratio:
+            raise ValueError(f"indexer_budget ({self.indexer_budget}) must be >= indexer_compress_ratio ({self.indexer_compress_ratio}).")
 
     def _validate_linear_attention(self) -> None:
         if self.linear_conv_kernel_dim <= 0:
