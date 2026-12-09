@@ -7,6 +7,7 @@ from pathlib import Path
 
 from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig
 from qwentorch.engine.generate import generate_from_run
+from qwentorch.engine.posttrain import PostTrainStepMetrics, run_posttrain
 from qwentorch.engine.pretrain import PretrainStepMetrics, run_pretrain
 
 _MODEL_PRESETS = ("tiny", "small", "micro", "qwen4-35b-a3b")
@@ -134,6 +135,20 @@ def prompt_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def _format_posttrain_step(metrics: PostTrainStepMetrics) -> str:
+    if metrics.stage == "dpo":
+        margin = metrics.reward_margin if metrics.reward_margin is not None else 0.0
+        acc = metrics.preference_accuracy if metrics.preference_accuracy is not None else 0.0
+        return (
+            f"step {metrics.step:4d} [dpo] | loss={metrics.total_loss:.4f} (dpo={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
+            f" | margin={margin:+.3f} | acc={acc:.2%} | lr={metrics.learning_rate:.2e}"
+        )
+    return (
+        f"step {metrics.step:4d} [sft] | loss={metrics.total_loss:.4f} (ce={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
+        f" | grad={metrics.grad_norm:.2f} | lr={metrics.learning_rate:.2e}"
+    )
+
+
 def posttrain_main(argv: Sequence[str] | None = None) -> int:
     args = build_posttrain_parser().parse_args(argv)
     config = PostTrainConfig(
@@ -149,5 +164,21 @@ def posttrain_main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         device=args.device,
     )
-    print(f"Post-training engine is scheduled for Phase 6 (stage={config.stage}, steps={config.max_steps}).", file=sys.stderr)
-    return 2
+    log_every = max(1, min(10, config.max_steps // 10 or 1))
+
+    def _on_step(metrics: PostTrainStepMetrics) -> None:
+        if metrics.step == 1 or metrics.step == config.max_steps or metrics.step % log_every == 0:
+            print(_format_posttrain_step(metrics), flush=True)
+
+    try:
+        result = run_posttrain(config, on_step=_on_step)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Base snapshot:  {result.base_run_id}")
+    print(f"Saved snapshot: {result.run_paths.model_dir}")
+    print(f"Saved results:  {result.run_paths.results_dir}")
+    for plot_path in result.plot_paths:
+        print(f"  plot: {plot_path}")
+    return 0
