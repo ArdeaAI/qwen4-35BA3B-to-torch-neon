@@ -79,6 +79,7 @@ class Qwen4Config:
     num_experts_per_tok: int = 8
     moe_intermediate_size: int = 512
     shared_expert_intermediate_size: int = 512
+    norm_topk_prob: bool = True
     router_aux_loss_coef: float = 0.001
 
     # Per-Layer N-gram Embedding (PLE)
