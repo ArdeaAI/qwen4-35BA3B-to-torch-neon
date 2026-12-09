@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from qwentorch.cli import posttrain_main, prompt_main, train_main
+from qwentorch.cli import posttrain_main, prompt_main
 from qwentorch.config import (
     GenerateConfig,
     ModelPreset,
@@ -160,9 +160,6 @@ def test_create_list_and_latest_runs(tmp_path: Path) -> None:
 
 
 def test_cli_entry_points_validate_and_report_unimplemented_phase(capsys: pytest.CaptureFixture[str]) -> None:
-    assert train_main(["--preset", "micro", "--steps", "10"]) == 2
-    assert "Phase 4" in capsys.readouterr().err
-
     assert prompt_main(["hello world", "--max-tokens", "16"]) == 2
     assert "Phase 5" in capsys.readouterr().err
 

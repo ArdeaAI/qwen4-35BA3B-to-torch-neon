@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig
+from qwentorch.engine.pretrain import PretrainStepMetrics, run_pretrain
 
 _MODEL_PRESETS = ("tiny", "small", "micro", "qwen4-35b-a3b")
 _TOKENIZER_KINDS = ("char", "tiktoken")
@@ -57,6 +58,14 @@ def build_posttrain_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _format_pretrain_step(metrics: PretrainStepMetrics) -> str:
+    val_part = f" | val_ce={metrics.val_ce_loss:.4f}" if metrics.val_ce_loss is not None else ""
+    return (
+        f"step {metrics.step:4d} | loss={metrics.total_loss:.4f} (ce={metrics.ce_loss:.4f}, aux={metrics.aux_loss:.3f})"
+        f"{val_part} | ppl={metrics.perplexity:.2f} | lr={metrics.learning_rate:.2e} | tok/s={metrics.tokens_per_sec:.0f}"
+    )
+
+
 def train_main(argv: Sequence[str] | None = None) -> int:
     args = build_train_parser().parse_args(argv)
     config = PretrainConfig(
@@ -72,8 +81,18 @@ def train_main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         device=args.device,
     )
-    print(f"Pre-training engine is scheduled for Phase 4 (parsed config: preset={config.preset}, steps={config.max_steps}).", file=sys.stderr)
-    return 2
+    log_every = max(1, min(10, config.max_steps // 10 or 1))
+
+    def _on_step(metrics: PretrainStepMetrics) -> None:
+        if metrics.step == 1 or metrics.step == config.max_steps or metrics.val_ce_loss is not None or metrics.step % log_every == 0:
+            print(_format_pretrain_step(metrics), flush=True)
+
+    result = run_pretrain(config, on_step=_on_step)
+    print(f"Saved snapshot: {result.run_paths.model_dir}")
+    print(f"Saved results:  {result.run_paths.results_dir}")
+    for plot_path in result.plot_paths:
+        print(f"  plot: {plot_path}")
+    return 0
 
 
 def prompt_main(argv: Sequence[str] | None = None) -> int:
