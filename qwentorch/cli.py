@@ -1,0 +1,109 @@
+"""CLI entry points for `uv run train`, `uv run prompt`, and `uv run posttrain`."""
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig
+
+_MODEL_PRESETS = ("tiny", "small", "micro", "qwen4-35b-a3b")
+_TOKENIZER_KINDS = ("char", "tiktoken")
+_POSTTRAIN_STAGES = ("sft", "dpo")
+
+
+def build_train_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="train", description="Pre-train a Qwen4-35B-A3B topology model from scratch.")
+    parser.add_argument("--preset", choices=_MODEL_PRESETS, default="tiny", help="Model size preset (default: tiny).")
+    parser.add_argument("--tokenizer", choices=_TOKENIZER_KINDS, default="char", help="Tokenizer backend (default: char).")
+    parser.add_argument("--dataset", type=Path, default=None, help="Path to training text file (defaults to starter corpus in ./datasets/).")
+    parser.add_argument("--slug", default="pretrain", help="Run slug appended to YYYYMMDD_HHMMSS- (default: pretrain).")
+    parser.add_argument("--steps", type=int, default=200, help="Total optimizer steps (default: 200).")
+    parser.add_argument("--batch-size", type=int, default=8, help="Batch size (default: 8).")
+    parser.add_argument("--seq-len", type=int, default=128, help="Context sequence length (default: 128).")
+    parser.add_argument("--lr", type=float, default=3e-4, help="Peak learning rate (default: 3e-4).")
+    parser.add_argument("--min-lr", type=float, default=3e-5, help="Minimum cosine learning rate (default: 3e-5).")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    parser.add_argument("--device", default="auto", help="Execution device: auto, mps, cuda, or cpu (default: auto).")
+    return parser
+
+
+def build_prompt_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="prompt", description="Generate text from a saved Qwen4 run snapshot.")
+    parser.add_argument("text", help="Prompt text to condition generation on.")
+    parser.add_argument("--run", default=None, help="Run ID under ./models/ (defaults to latest run).")
+    parser.add_argument("--max-tokens", type=int, default=128, help="Maximum new tokens to generate (default: 128).")
+    parser.add_argument("--temperature", type=float, default=0.8, help="Sampling temperature; 0 for greedy (default: 0.8).")
+    parser.add_argument("--top-k", type=int, default=40, help="Top-k sampling filter (default: 40).")
+    parser.add_argument("--top-p", type=float, default=0.95, help="Nucleus sampling probability mass (default: 0.95).")
+    parser.add_argument("--seed", type=int, default=None, help="Optional sampling seed.")
+    parser.add_argument("--device", default="auto", help="Execution device: auto, mps, cuda, or cpu (default: auto).")
+    return parser
+
+
+def build_posttrain_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="posttrain", description="Run SFT or DPO post-training on a saved base run.")
+    parser.add_argument("--stage", choices=_POSTTRAIN_STAGES, default="sft", help="Post-training stage: sft or dpo (default: sft).")
+    parser.add_argument("--base-run", default=None, help="Base run ID under ./models/ (defaults to latest run).")
+    parser.add_argument("--dataset", type=Path, default=None, help="Path to SFT/DPO JSONL dataset.")
+    parser.add_argument("--slug", default=None, help="Run slug (defaults to stage name).")
+    parser.add_argument("--steps", type=int, default=100, help="Total optimizer steps (default: 100).")
+    parser.add_argument("--batch-size", type=int, default=4, help="Batch size (default: 4).")
+    parser.add_argument("--seq-len", type=int, default=128, help="Context sequence length (default: 128).")
+    parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate (default: 1e-4).")
+    parser.add_argument("--beta", type=float, default=0.1, help="DPO beta temperature (default: 0.1).")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
+    parser.add_argument("--device", default="auto", help="Execution device: auto, mps, cuda, or cpu (default: auto).")
+    return parser
+
+
+def train_main(argv: Sequence[str] | None = None) -> int:
+    args = build_train_parser().parse_args(argv)
+    config = PretrainConfig(
+        preset=args.preset,
+        tokenizer=args.tokenizer,
+        dataset_path=args.dataset,
+        slug=args.slug,
+        max_steps=args.steps,
+        batch_size=args.batch_size,
+        sequence_length=args.seq_len,
+        learning_rate=args.lr,
+        min_learning_rate=args.min_lr,
+        seed=args.seed,
+        device=args.device,
+    )
+    print(f"Pre-training engine is scheduled for Phase 4 (parsed config: preset={config.preset}, steps={config.max_steps}).", file=sys.stderr)
+    return 2
+
+
+def prompt_main(argv: Sequence[str] | None = None) -> int:
+    args = build_prompt_parser().parse_args(argv)
+    config = GenerateConfig(
+        max_new_tokens=args.max_tokens,
+        temperature=args.temperature,
+        top_k=args.top_k,
+        top_p=args.top_p,
+        seed=args.seed,
+        device=args.device,
+    )
+    print(f"Prompt generation engine is scheduled for Phase 5 (prompt={args.text!r}, max_new_tokens={config.max_new_tokens}).", file=sys.stderr)
+    return 2
+
+
+def posttrain_main(argv: Sequence[str] | None = None) -> int:
+    args = build_posttrain_parser().parse_args(argv)
+    config = PostTrainConfig(
+        stage=args.stage,
+        base_run_id=args.base_run,
+        dataset_path=args.dataset,
+        slug=args.slug or args.stage,
+        max_steps=args.steps,
+        batch_size=args.batch_size,
+        sequence_length=args.seq_len,
+        learning_rate=args.lr,
+        dpo_beta=args.beta,
+        seed=args.seed,
+        device=args.device,
+    )
+    print(f"Post-training engine is scheduled for Phase 6 (stage={config.stage}, steps={config.max_steps}).", file=sys.stderr)
+    return 2

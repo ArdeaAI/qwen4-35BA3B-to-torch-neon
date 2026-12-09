@@ -1,0 +1,66 @@
+[project]
+name = "qwen4-35ba3b-to-torch"
+version = "0.1.0"
+description = "Going to see if I can get qwen into torch"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [
+    { name = "John Gardner (Sinjhin)", email = "john@ardea.io" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib",
+    "poethepoet",
+    "pytest",
+    "ruff",
+    "tiktoken",
+    "torch",
+    "ty",
+]
+
+
+[project.scripts]
+app = "qwentorch.main:main"
+train = "qwentorch.cli:train_main"
+prompt = "qwentorch.cli:prompt_main"
+posttrain = "qwentorch.cli:posttrain_main"
+# uv run poe lint
+# uv run poe format
+# uv run poe types
+# uv run poe test
+# uv run poe devops
+
+[tool.poe.tasks]
+app = "app"
+train = "train"
+prompt = "prompt"
+posttrain = "posttrain"
+lint = "ruff check ."
+format = "ruff format ."
+types = "ty check"
+test = "pytest tests/ -v"
+devops = ["lint", "types", "test"]
+
+
+[build-system]
+requires = ["uv_build"]
+build-backend = "uv_build"
+
+
+[tool.uv.build-backend]
+module-root = ""
+namespace = true
+module-name = ["qwentorch"]
+
+
+[tool.ruff]
+line-length = 180
+target-version = "py314"
+
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+
+[tool.ty.environment]
+python-version = "3.14"
