@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from qwentorch.cli import build_posttrain_parser, build_train_parser
 from qwentorch.config import (
     GenerateConfig,
     ModelPreset,
@@ -12,6 +13,7 @@ from qwentorch.config import (
     PretrainConfig,
     Qwen4Config,
     build_hybrid_layer_types,
+    parse_positive_steps,
 )
 from qwentorch.runs import (
     create_run_paths,
@@ -88,8 +90,22 @@ def test_qwen4_config_rejects_invalid_geometry(overrides: dict[str, object], err
 def test_runtime_config_validation() -> None:
     assert PretrainConfig().max_steps == 200
     assert PostTrainConfig().stage == "sft"
+    assert PostTrainConfig().max_steps == 100
+    assert PostTrainConfig(stage="dpo").max_steps == 100
     assert GenerateConfig().temperature == 0.8
 
+    with pytest.raises(ValueError, match="max_steps"):
+        PretrainConfig(max_steps=0)
+    with pytest.raises(ValueError, match="max_steps"):
+        PretrainConfig(max_steps=-5)
+    with pytest.raises(ValueError, match="max_steps"):
+        PretrainConfig(max_steps=True)
+    with pytest.raises(ValueError, match="max_steps"):
+        PostTrainConfig(stage="sft", max_steps=0)
+    with pytest.raises(ValueError, match="max_steps"):
+        PostTrainConfig(stage="dpo", max_steps=-3)
+    with pytest.raises(ValueError, match="max_steps"):
+        PostTrainConfig(stage="dpo", max_steps=False)
     with pytest.raises(ValueError, match="min_learning_rate"):
         PretrainConfig(learning_rate=1e-4, min_learning_rate=1e-3)
     with pytest.raises(ValueError, match="dpo_beta"):
@@ -98,6 +114,46 @@ def test_runtime_config_validation() -> None:
         GenerateConfig(top_p=0.0)
     with pytest.raises(ValueError, match="temperature"):
         GenerateConfig(temperature=-0.1)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("37", 37), (" 200 ", 200), ("037", 37)])
+def test_parse_positive_steps_accepts_positive_integers(raw: str, expected: int) -> None:
+    assert parse_positive_steps(raw) == expected
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "0", "00", "-1", "-37", "3.5", "abc", "1e2", "1_000", "+37", "37 steps"])
+def test_parse_positive_steps_rejects_invalid_values(bad: str) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        parse_positive_steps(bad)
+
+
+def test_cli_parsers_preserve_defaults_and_validate_steps() -> None:
+    train_parser = build_train_parser()
+    default_train = train_parser.parse_args([])
+    assert default_train.steps == 200
+    assert default_train.preset == "tiny"
+    assert default_train.tokenizer == "char"
+    assert train_parser.parse_args(["--steps", "37"]).steps == 37
+
+    post_parser = build_posttrain_parser()
+    default_sft = post_parser.parse_args([])
+    assert default_sft.stage == "sft"
+    assert default_sft.steps == 100
+    default_dpo = post_parser.parse_args(["--stage", "dpo"])
+    assert default_dpo.stage == "dpo"
+    assert default_dpo.steps == 100
+    assert post_parser.parse_args(["--stage", "sft", "--steps", "37"]).steps == 37
+    assert post_parser.parse_args(["--stage", "dpo", "--steps", "37"]).steps == 37
+
+    for bad in ("0", "-5", "abc", "3.5", ""):
+        with pytest.raises(SystemExit) as exc_train:
+            train_parser.parse_args(["--steps", bad])
+        assert exc_train.value.code == 2
+
+        for stage in ("sft", "dpo"):
+            with pytest.raises(SystemExit) as exc_post:
+                post_parser.parse_args(["--stage", stage, "--steps", bad])
+            assert exc_post.value.code == 2
 
 
 def test_slug_and_run_id_formatting() -> None:

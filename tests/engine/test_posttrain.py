@@ -27,6 +27,8 @@ from qwentorch.engine.posttrain import (
     sequence_log_probs,
 )
 from qwentorch.engine.pretrain import load_checkpoint, run_pretrain
+from qwentorch.runs import list_runs
+from qwentorch.viz.plots import load_metrics_jsonl
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -267,3 +269,175 @@ def test_posttrain_cli_handles_missing_and_valid_runs(
     assert "Base snapshot:" in stdout
     assert "Saved snapshot:" in stdout
     assert "sft_loss_and_dynamics.png" in stdout
+
+
+@pytest.mark.parametrize("stage", ["sft", "dpo"])
+@pytest.mark.parametrize(
+    ("scenario", "num_examples", "batch_size"),
+    [
+        ("short_dataset_wraps_past_traversal", 2, 2),
+        ("long_dataset_stops_mid_epoch", 80, 1),
+    ],
+)
+def test_posttrain_executes_exact_off_menu_optimizer_updates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    scenario: str,
+    num_examples: int,
+    batch_size: int,
+) -> None:
+    datasets_root = tmp_path / "datasets"
+    models_root = tmp_path / "models"
+    results_root = tmp_path / "results"
+    datasets_root.mkdir(parents=True, exist_ok=True)
+
+    corpus = datasets_root / "base.txt"
+    corpus.write_text((string.ascii_letters + string.digits + " .,!?:-'\n") * 25, encoding="utf-8")
+    base_res = run_pretrain(
+        PretrainConfig(
+            preset="micro",
+            tokenizer="char",
+            dataset_path=corpus,
+            slug="base",
+            max_steps=2,
+            batch_size=2,
+            sequence_length=24,
+            eval_interval=2,
+            save_interval=2,
+            seed=5,
+            device="cpu",
+        ),
+        models_root=models_root,
+        results_root=results_root,
+        datasets_root=datasets_root,
+        eval_batches=1,
+    )
+
+    dataset_file = datasets_root / f"{stage}_{scenario}.jsonl"
+    if stage == "sft":
+        rows = [json.dumps({"prompt": f"Prompt {i}", "response": f"Answer {i}!"}) for i in range(num_examples)]
+    else:
+        rows = [json.dumps({"prompt": f"Prompt {i}", "chosen": f"Good answer {i}!", "rejected": f"Bad {i}."}) for i in range(num_examples)]
+    dataset_file.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    optimizer_updates = 0
+    original_step = torch.optim.AdamW.step
+
+    def _counted_step(self: torch.optim.AdamW, closure=None):  # type: ignore[no-untyped-def]
+        nonlocal optimizer_updates
+        optimizer_updates += 1
+        return original_step(self, closure)
+
+    monkeypatch.setattr(torch.optim.AdamW, "step", _counted_step)
+
+    recorded: list[PostTrainStepMetrics] = []
+    result = run_posttrain(
+        PostTrainConfig(
+            stage="sft" if stage == "sft" else "dpo",
+            base_run_id=base_res.run_paths.run_id,
+            dataset_path=dataset_file,
+            slug=f"{stage}-37-{scenario}",
+            max_steps=37,
+            batch_size=batch_size,
+            sequence_length=64,
+            seed=9,
+            device="cpu",
+        ),
+        models_root=models_root,
+        results_root=results_root,
+        datasets_root=datasets_root,
+        on_step=recorded.append,
+    )
+
+    assert optimizer_updates == 37
+    assert result.final_step == 37
+    assert [m.step for m in recorded] == list(range(1, 38))
+
+    jsonl_rows = load_metrics_jsonl(result.run_paths.metrics_path)
+    assert len(jsonl_rows) == 37
+    assert jsonl_rows[-1]["step"] == 37
+
+    summary = json.loads(result.run_paths.summary_path.read_text(encoding="utf-8"))
+    assert summary["final_step"] == 37
+    assert summary["stage"] == stage
+
+    _, _, _, meta = load_checkpoint(result.run_paths, device="cpu")
+    assert meta["step"] == 37
+    assert meta["stage"] == stage
+    raw_payload = torch.load(result.run_paths.checkpoint_path, map_location="cpu", weights_only=True)
+    opt_steps = [int(state["step"].item()) for state in raw_payload["optimizer_state_dict"]["state"].values() if "step" in state]
+    assert opt_steps and all(step == 37 for step in opt_steps)
+
+
+@pytest.mark.parametrize("stage", ["sft", "dpo"])
+def test_posttrain_cli_off_menu_steps_output_and_invalid_rejection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    corpus = tmp_path / "datasets" / "base.txt"
+    corpus.parent.mkdir(parents=True, exist_ok=True)
+    corpus.write_text((string.ascii_letters + string.digits + " .,!?:-'\n") * 25, encoding="utf-8")
+
+    base_res = run_pretrain(
+        PretrainConfig(
+            preset="micro",
+            tokenizer="char",
+            dataset_path=corpus,
+            slug="cli-base",
+            max_steps=2,
+            batch_size=2,
+            sequence_length=24,
+            eval_interval=2,
+            save_interval=2,
+            device="cpu",
+        ),
+        models_root=tmp_path / "models",
+        results_root=tmp_path / "results",
+        datasets_root=tmp_path / "datasets",
+        eval_batches=1,
+    )
+
+    for bad_steps in ("0", "-5", "abc", "3.5"):
+        with pytest.raises(SystemExit) as exc:
+            posttrain_main(["--stage", stage, "--steps", bad_steps, "--device", "cpu"])
+        assert exc.value.code == 2
+        assert "positive integer" in capsys.readouterr().err
+    assert len(list_runs(models_root=tmp_path / "models", results_root=tmp_path / "results")) == 1
+
+    code_ok = posttrain_main(
+        [
+            "--stage",
+            stage,
+            "--base-run",
+            base_res.run_paths.run_id,
+            "--slug",
+            f"cli-{stage}-37",
+            "--steps",
+            "37",
+            "--batch-size",
+            "2",
+            "--seq-len",
+            "96",
+            "--device",
+            "cpu",
+        ]
+    )
+    assert code_ok == 0
+    stdout = capsys.readouterr().out
+    lines = stdout.splitlines()
+    assert lines[0].startswith(f"Starting {stage} post-training:")
+    assert "steps=37" in lines[0]
+    assert any(f"step    1/37 [{stage}]" in line for line in lines)
+    assert any(f"step   37/37 [{stage}]" in line for line in lines)
+    assert "Completed steps: 37/37" in stdout
+
+    runs = list_runs(models_root=tmp_path / "models", results_root=tmp_path / "results")
+    target_run = next(run for run in runs if run.run_id.endswith(f"-cli-{stage}-37"))
+    _, _, _, meta = load_checkpoint(target_run, device="cpu")
+    assert meta["step"] == 37
+    assert meta["stage"] == stage
+    assert len(load_metrics_jsonl(target_run.metrics_path)) == 37

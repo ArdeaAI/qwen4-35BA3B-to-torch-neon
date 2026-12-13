@@ -21,6 +21,17 @@ def build_hybrid_layer_types(num_hidden_layers: int, full_attention_interval: in
     return tuple("full_attention" if (layer_index + 1) % full_attention_interval == 0 else "linear_attention" for layer_index in range(num_hidden_layers))
 
 
+def parse_positive_steps(value: str) -> int:
+    """Parse and validate a positive integer optimizer step count."""
+    stripped = value.strip()
+    if not stripped or not (stripped.isascii() and stripped.isdigit()):
+        raise ValueError(f"steps must be a positive integer, got {value!r}.")
+    parsed = int(stripped)
+    if parsed <= 0:
+        raise ValueError(f"steps must be a positive integer, got {value!r}.")
+    return parsed
+
+
 @dataclass(frozen=True)
 class Qwen4Config:
     """Architecture configuration matching Qwen/Qwen4-35B-A3B text_config.
@@ -451,7 +462,7 @@ class PretrainConfig:
     device: str = "auto"
 
     def __post_init__(self) -> None:
-        if self.max_steps <= 0:
+        if isinstance(self.max_steps, bool) or self.max_steps <= 0:
             raise ValueError(f"max_steps must be positive, got {self.max_steps}.")
         if self.batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {self.batch_size}.")
@@ -492,7 +503,7 @@ class PostTrainConfig:
     device: str = "auto"
 
     def __post_init__(self) -> None:
-        if self.max_steps <= 0:
+        if isinstance(self.max_steps, bool) or self.max_steps <= 0:
             raise ValueError(f"max_steps must be positive, got {self.max_steps}.")
         if self.batch_size <= 0:
             raise ValueError(f"batch_size must be positive, got {self.batch_size}.")

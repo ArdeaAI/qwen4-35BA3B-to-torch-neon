@@ -79,11 +79,22 @@ def _render_header(frame: Frame, area: Rect, state: TUIState) -> None:
 def _render_footer(frame: Frame, area: Rect, state: TUIState, job: JobSnapshot) -> None:
     if state.screen == Screen.PROMPT and state.prompt_editing:
         keys = "Type prompt | Backspace delete | Enter generate | Esc done editing | Ctrl+C exit"
+    elif state.is_editing_steps():
+        keys = "Type positive integer | Backspace delete | Enter apply | Esc cancel | Ctrl+C exit"
+    elif state.is_on_steps_field():
+        keys = "Up/Down move | Left/Right presets | Enter or 0-9 steps | Backspace home | q quit | Ctrl+C exit"
     else:
         keys = "Up/Down move | Left/Right tabs/adjust | Space toggle | Enter select | Backspace home | q quit | Ctrl+C exit"
-    status_line = f"[{job.status.upper()}] {job.message}\n{keys}"
+
+    validation_error = state.active_steps_error()
+    if validation_error is not None:
+        status_line = f"[INVALID] {validation_error}\n{keys}"
+        style = Style().fg(Color.light_red())
+    else:
+        status_line = f"[{job.status.upper()}] {job.message}\n{keys}"
+        style = Style().fg(Color.white())
     frame.render_widget(
-        Paragraph.from_string(status_line).block(_rounded_block("Status & Controls")).style(Style().fg(Color.white())),
+        Paragraph.from_string(status_line).block(_rounded_block("Status & Controls")).style(style),
         area,
     )
 
@@ -115,54 +126,74 @@ def _render_home(frame: Frame, area: Rect, state: TUIState, job: JobSnapshot) ->
 
 
 def _render_form_list(frame: Frame, area: Rect, title: str, fields: list[tuple[str, str]], selected_idx: int) -> None:
-    items = [ListItem(f"{label:<14}  {value}") for label, value in fields]
+    items = [ListItem(f"{label:<12}  {value}") for label, value in fields]
     widget = List(items).block(_rounded_block(title, active=True)).highlight_style(Style().fg(Color.black()).bg(Color.cyan()).bold()).highlight_symbol("> ")
     list_state = ListState()
     list_state.select(selected_idx)
     frame.render_stateful_list(widget, area, list_state)
 
 
-def _render_live_telemetry(frame: Frame, area: Rect, job: JobSnapshot) -> None:
+def _render_live_telemetry(
+    frame: Frame,
+    area: Rect,
+    job: JobSnapshot,
+    *,
+    stage_kind: str,
+    planned_steps: int,
+) -> None:
     rows = Layout().direction(Direction.Vertical).constraints([Constraint.length(3), Constraint.length(7), Constraint.fill(1)]).split(area)
 
-    ratio = (job.step / job.max_steps) if job.max_steps > 0 else 0.0
-    ratio = min(1.0, max(0.0, ratio))
-    loss_txt = f"loss={job.latest_loss:.4f}" if job.latest_loss is not None else "loss=--"
-    extra = ""
-    if job.latest_val_loss is not None:
-        extra = f" | val={job.latest_val_loss:.4f}"
-    elif job.latest_margin is not None:
-        acc_txt = f" | acc={job.latest_accuracy:.0%}" if job.latest_accuracy is not None else ""
-        extra = f" | margin={job.latest_margin:+.3f}{acc_txt}"
+    matches_stage = job.kind == stage_kind and job.max_steps > 0
+    if matches_stage:
+        shown_step = job.step
+        shown_total = job.max_steps
+        ratio = min(1.0, max(0.0, shown_step / shown_total))
+        loss_txt = f"loss={job.latest_loss:.4f}" if job.latest_loss is not None else "loss=--"
+        extra = ""
+        if job.latest_val_loss is not None:
+            extra = f" | val={job.latest_val_loss:.4f}"
+        elif job.latest_margin is not None:
+            acc_txt = f" | acc={job.latest_accuracy:.0%}" if job.latest_accuracy is not None else ""
+            extra = f" | margin={job.latest_margin:+.3f}{acc_txt}"
+        loss_history = job.loss_history
+        expert_utilization = job.expert_utilization
+    else:
+        shown_step = 0
+        shown_total = planned_steps
+        ratio = 0.0
+        loss_txt = "loss=--"
+        extra = ""
+        loss_history = []
+        expert_utilization = []
 
-    gauge = Gauge().block(_rounded_block("Progress")).ratio(ratio).label(f"Step {job.step}/{job.max_steps} | {loss_txt}{extra}").gauge_style(Style().fg(Color.cyan()))
+    gauge = Gauge().block(_rounded_block("Progress")).ratio(ratio).label(f"Step {shown_step}/{shown_total} | {loss_txt}{extra}").gauge_style(Style().fg(Color.cyan()))
     frame.render_widget(gauge, rows[0])
 
-    sparkline = Sparkline().block(_rounded_block("Loss History")).data(_scale_sparkline(job.loss_history)).style(Style().fg(Color.green()))
+    sparkline = Sparkline().block(_rounded_block("Loss History")).data(_scale_sparkline(loss_history)).style(Style().fg(Color.green()))
     frame.render_widget(sparkline, rows[1])
 
-    if job.expert_utilization:
-        bars = [Bar(int(round(share * 1000.0)), label=f"E{idx}") for idx, share in enumerate(job.expert_utilization[:16])]
+    if expert_utilization:
+        bars = [Bar(int(round(share * 1000.0)), label=f"E{idx}") for idx, share in enumerate(expert_utilization[:16])]
         chart = BarChart().block(_rounded_block("MoE Expert Share (x1000)")).data(BarGroup(bars)).bar_width(4).bar_gap(1).bar_style(Style().fg(Color.yellow()))
         frame.render_widget(chart, rows[2])
     else:
-        details = "Start a run to stream live loss curves, MoE expert routing shares, and matplotlib plots."
-        if job.run_id:
+        details = f"Selected total: {planned_steps} optimizer steps.\nStart a run to stream live loss curves, MoE expert routing shares, and matplotlib plots."
+        if matches_stage and job.run_id:
             plots_text = ", ".join(job.plots) if job.plots else "(pending)"
-            details = f"Last run: {job.run_id}\nPlots: {plots_text}"
+            details = f"Last run: {job.run_id}\nCompleted steps: {job.step}/{job.max_steps}\nPlots: {plots_text}"
         frame.render_widget(Paragraph.from_string(details).block(_rounded_block("Run Telemetry")).wrap(True), rows[2])
 
 
 def _render_train(frame: Frame, area: Rect, state: TUIState, job: JobSnapshot) -> None:
     columns = Layout().direction(Direction.Horizontal).constraints([Constraint.percentage(45), Constraint.percentage(55)]).split(area)
     _render_form_list(frame, columns[0], "Pre-Training Setup", state.train_fields(), state.train_field_index)
-    _render_live_telemetry(frame, columns[1], job)
+    _render_live_telemetry(frame, columns[1], job, stage_kind="pretrain", planned_steps=state.train_steps)
 
 
 def _render_posttrain(frame: Frame, area: Rect, state: TUIState, job: JobSnapshot) -> None:
     columns = Layout().direction(Direction.Horizontal).constraints([Constraint.percentage(45), Constraint.percentage(55)]).split(area)
     _render_form_list(frame, columns[0], "Post-Training (SFT / DPO)", state.posttrain_fields(), state.post_field_index)
-    _render_live_telemetry(frame, columns[1], job)
+    _render_live_telemetry(frame, columns[1], job, stage_kind=state.selected_post_stage(), planned_steps=state.post_steps)
 
 
 def _render_prompt(frame: Frame, area: Rect, state: TUIState, job: JobSnapshot) -> None:
@@ -215,6 +246,7 @@ def _render_runs(frame: Frame, area: Rect, state: TUIState) -> None:
         detail = (
             f"Run ID:     {selected.paths.run_id}\n"
             f"Stage:      {selected.stage}\n"
+            f"Steps:      {selected.final_step if selected.final_step is not None else '-'}\n"
             f"Base Run:   {lineage}\n"
             f"Snapshot:   {selected.paths.model_dir}\n"
             f"Results:    {selected.paths.results_dir}\n\n"
@@ -296,7 +328,15 @@ class TUIController:
         worker.start()
 
     def _launch_pretrain(self) -> None:
-        config = self.state.build_pretrain_config()
+        if self.state.is_job_running():
+            self.state.update_job(message="Another job is already running; stop it first.")
+            return
+        try:
+            config = self.state.build_pretrain_config()
+        except ValueError as exc:
+            self.state.train_steps_error = str(exc)
+            self.state.update_job(status="error", message=f"Invalid pre-train config: {exc}")
+            return
 
         def _worker() -> None:
             self.state.update_job(
@@ -311,7 +351,7 @@ class TUIController:
                 loss_history=[],
                 expert_utilization=[],
                 plots=[],
-                message=f"Pre-training {config.preset} ({config.tokenizer})...",
+                message=f"Pre-training {config.preset} ({config.tokenizer}) for {config.max_steps} steps...",
             )
 
             def _on_step(metrics: PretrainStepMetrics) -> None:
@@ -339,9 +379,10 @@ class TUIController:
                 status = "stopped" if self._stop_event.is_set() else "done"
                 self.state.update_job(
                     status=status,
+                    step=result.final_step,
                     run_id=result.run_paths.run_id,
                     plots=[path.name for path in result.plot_paths],
-                    message=f"Saved {result.run_paths.run_id} ({len(result.plot_paths)} plots in results/).",
+                    message=f"Saved {result.run_paths.run_id} ({result.final_step}/{config.max_steps} steps, {len(result.plot_paths)} plots in results/).",
                 )
                 self.state.refresh_workspace()
             except Exception as exc:
@@ -350,7 +391,15 @@ class TUIController:
         self._start_worker(_worker)
 
     def _launch_posttrain(self) -> None:
-        config = self.state.build_posttrain_config()
+        if self.state.is_job_running():
+            self.state.update_job(message="Another job is already running; stop it first.")
+            return
+        try:
+            config = self.state.build_posttrain_config()
+        except ValueError as exc:
+            self.state.post_steps_error = str(exc)
+            self.state.update_job(status="error", message=f"Invalid post-train config: {exc}")
+            return
 
         def _worker() -> None:
             self.state.update_job(
@@ -365,7 +414,7 @@ class TUIController:
                 loss_history=[],
                 expert_utilization=[],
                 plots=[],
-                message=f"Running {config.stage.upper()} post-training...",
+                message=f"Running {config.stage.upper()} post-training for {config.max_steps} steps...",
             )
 
             def _on_step(metrics: PostTrainStepMetrics) -> None:
@@ -393,9 +442,10 @@ class TUIController:
                 status = "stopped" if self._stop_event.is_set() else "done"
                 self.state.update_job(
                     status=status,
+                    step=result.final_step,
                     run_id=result.run_paths.run_id,
                     plots=[path.name for path in result.plot_paths],
-                    message=f"Saved {config.stage.upper()} run {result.run_paths.run_id}.",
+                    message=f"Saved {config.stage.upper()} run {result.run_paths.run_id} ({result.final_step}/{config.max_steps} steps).",
                 )
                 self.state.refresh_workspace()
             except Exception as exc:

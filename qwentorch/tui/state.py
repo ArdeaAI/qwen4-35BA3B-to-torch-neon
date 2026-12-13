@@ -14,6 +14,7 @@ from qwentorch.config import (
     PostTrainStage,
     PretrainConfig,
     TokenizerKind,
+    parse_positive_steps,
 )
 from qwentorch.data.pretrain import list_datasets
 from qwentorch.runs import (
@@ -35,6 +36,26 @@ POSTTRAIN_STAGE_OPTIONS: tuple[PostTrainStage, ...] = ("sft", "dpo")
 DPO_BETA_OPTIONS: tuple[float, ...] = (0.05, 0.1, 0.2, 0.5)
 TEMPERATURE_OPTIONS: tuple[float, ...] = (0.0, 0.5, 0.8, 1.0, 1.2)
 MAX_TOKENS_OPTIONS: tuple[int, ...] = (32, 64, 128, 256)
+
+_TRAIN_STEPS_ROW = 3
+_POST_STEPS_ROW = 2
+_DIRECT_STEPS_CHARS = "0123456789-"
+
+
+def _cycle_step_preset(current: int, options: tuple[int, ...], delta: int) -> int:
+    """Step through preset step counts, snapping cleanly from any custom value."""
+    if current in options:
+        idx = options.index(current)
+        return options[(idx + delta) % len(options)]
+    if delta > 0:
+        for opt in options:
+            if opt > current:
+                return opt
+        return options[0]
+    for opt in reversed(options):
+        if opt < current:
+            return opt
+    return options[-1]
 
 
 class Screen(Enum):
@@ -138,7 +159,10 @@ class TUIState:
         self.train_preset_idx: int = 0
         self.train_tokenizer_idx: int = 0
         self.train_dataset_idx: int = 0  # 0 = built-in starter dataset
-        self.train_steps_idx: int = 2
+        self.train_steps: int = PretrainConfig.max_steps
+        self.train_steps_input: str = str(self.train_steps)
+        self.train_steps_editing: bool = False
+        self.train_steps_error: str | None = None
         self.train_batch_idx: int = 2
         self.train_seq_idx: int = 2
         self.train_device_idx: int = 0
@@ -147,7 +171,10 @@ class TUIState:
         self.post_field_index: int = 0
         self.post_stage_idx: int = 0
         self.post_run_idx: int = 0
-        self.post_steps_idx: int = 2
+        self.post_steps: int = PostTrainConfig.max_steps
+        self.post_steps_input: str = str(self.post_steps)
+        self.post_steps_editing: bool = False
+        self.post_steps_error: str | None = None
         self.post_beta_idx: int = 1
         self.post_device_idx: int = 0
 
@@ -269,9 +296,25 @@ class TUIState:
             return None
         return self.runs[self.prompt_run_idx].paths.run_id
 
+    def selected_post_stage(self) -> PostTrainStage:
+        return POSTTRAIN_STAGE_OPTIONS[self.post_stage_idx]
+
+    def is_editing_steps(self) -> bool:
+        return (self.screen == Screen.TRAIN and self.train_steps_editing) or (self.screen == Screen.POSTTRAIN and self.post_steps_editing)
+
+    def is_on_steps_field(self) -> bool:
+        return (self.screen == Screen.TRAIN and self.train_field_index == _TRAIN_STEPS_ROW) or (self.screen == Screen.POSTTRAIN and self.post_field_index == _POST_STEPS_ROW)
+
+    def active_steps_error(self) -> str | None:
+        if self.screen == Screen.TRAIN:
+            return self.train_steps_error
+        if self.screen == Screen.POSTTRAIN:
+            return self.post_steps_error
+        return None
+
     def build_pretrain_config(self) -> PretrainConfig:
         preset = PRESET_OPTIONS[self.train_preset_idx]
-        steps = PRETRAIN_STEPS_OPTIONS[self.train_steps_idx]
+        steps = parse_positive_steps(self.train_steps_input)
         return PretrainConfig(
             preset=preset,
             tokenizer=TOKENIZER_OPTIONS[self.train_tokenizer_idx],
@@ -286,8 +329,8 @@ class TUIState:
         )
 
     def build_posttrain_config(self) -> PostTrainConfig:
-        stage = POSTTRAIN_STAGE_OPTIONS[self.post_stage_idx]
-        steps = POSTTRAIN_STEPS_OPTIONS[self.post_steps_idx]
+        stage = self.selected_post_stage()
+        steps = parse_positive_steps(self.post_steps_input)
         return PostTrainConfig(
             stage=stage,
             base_run_id=self.selected_post_run_id(),
@@ -307,12 +350,16 @@ class TUIState:
         )
 
     def train_fields(self) -> list[tuple[str, str]]:
-        action_label = "Stop Running Job" if self.is_job_running() else "Start Pre-Training"
+        action_label = "Stop Running Job" if self.is_job_running() else f"Start ({self.train_steps} steps)"
+        steps_label = "Steps [EDITING]" if self.train_steps_editing else "Steps"
+        steps_value = self.train_steps_input or "(empty)"
+        if self.train_steps_error is not None:
+            steps_value = f"{steps_value} [INVALID]"
         return [
             ("Preset", PRESET_OPTIONS[self.train_preset_idx]),
             ("Tokenizer", TOKENIZER_OPTIONS[self.train_tokenizer_idx]),
             ("Dataset", self.selected_dataset_label()),
-            ("Steps", str(PRETRAIN_STEPS_OPTIONS[self.train_steps_idx])),
+            (steps_label, steps_value),
             ("Batch Size", str(BATCH_OPTIONS[self.train_batch_idx])),
             ("Seq Length", str(SEQ_LEN_OPTIONS[self.train_seq_idx])),
             ("Device", DEVICE_OPTIONS[self.train_device_idx]),
@@ -320,12 +367,17 @@ class TUIState:
         ]
 
     def posttrain_fields(self) -> list[tuple[str, str]]:
-        action_label = "Stop Running Job" if self.is_job_running() else "Start Post-Training"
+        stage = self.selected_post_stage().upper()
+        action_label = "Stop Running Job" if self.is_job_running() else f"Start {stage} ({self.post_steps})"
         base_label = self.selected_post_run_id() or "(no saved runs yet)"
+        steps_label = "Steps [EDITING]" if self.post_steps_editing else "Steps"
+        steps_value = self.post_steps_input or "(empty)"
+        if self.post_steps_error is not None:
+            steps_value = f"{steps_value} [INVALID]"
         return [
-            ("Stage", POSTTRAIN_STAGE_OPTIONS[self.post_stage_idx].upper()),
+            ("Stage", stage),
             ("Base Run", base_label),
-            ("Steps", str(POSTTRAIN_STEPS_OPTIONS[self.post_steps_idx])),
+            (steps_label, steps_value),
             ("DPO Beta", f"{DPO_BETA_OPTIONS[self.post_beta_idx]:.2f}"),
             ("Device", DEVICE_OPTIONS[self.post_device_idx]),
             ("Action", action_label),
@@ -346,6 +398,80 @@ class TUIState:
         next_idx = (self.screen.value + delta) % len(SCREEN_ORDER)
         self.screen = SCREEN_ORDER[next_idx]
         self.prompt_editing = False
+        self._cancel_steps_edit(is_pretrain=True)
+        self._cancel_steps_edit(is_pretrain=False)
+
+    def _begin_steps_edit(self, *, is_pretrain: bool, initial_char: str | None = None) -> None:
+        if is_pretrain:
+            self.train_steps_editing = True
+            self.train_steps_error = None
+            if initial_char is not None:
+                self.train_steps_input = initial_char
+        else:
+            self.post_steps_editing = True
+            self.post_steps_error = None
+            if initial_char is not None:
+                self.post_steps_input = initial_char
+
+    def _cancel_steps_edit(self, *, is_pretrain: bool) -> None:
+        if is_pretrain:
+            self.train_steps_editing = False
+            self.train_steps_input = str(self.train_steps)
+            self.train_steps_error = None
+        else:
+            self.post_steps_editing = False
+            self.post_steps_input = str(self.post_steps)
+            self.post_steps_error = None
+
+    def _handle_steps_editing_key(self, code: str, *, is_pretrain: bool) -> TUIAction | None:
+        if code == "Enter":
+            raw = self.train_steps_input if is_pretrain else self.post_steps_input
+            try:
+                parsed = parse_positive_steps(raw)
+            except ValueError as exc:
+                if is_pretrain:
+                    self.train_steps_error = str(exc)
+                else:
+                    self.post_steps_error = str(exc)
+                return None
+
+            if is_pretrain:
+                self.train_steps = parsed
+                self.train_steps_input = str(parsed)
+                self.train_steps_error = None
+                self.train_steps_editing = False
+                if not self.is_job_running():
+                    self.update_job(message=f"Pre-training steps set to {parsed}.")
+            else:
+                self.post_steps = parsed
+                self.post_steps_input = str(parsed)
+                self.post_steps_error = None
+                self.post_steps_editing = False
+                if not self.is_job_running():
+                    self.update_job(message=f"{self.selected_post_stage().upper()} steps set to {parsed}.")
+            return None
+
+        if code == "Esc":
+            self._cancel_steps_edit(is_pretrain=is_pretrain)
+            return None
+
+        if code == "Backspace":
+            if is_pretrain:
+                self.train_steps_input = self.train_steps_input[:-1]
+                self.train_steps_error = None
+            else:
+                self.post_steps_input = self.post_steps_input[:-1]
+                self.post_steps_error = None
+            return None
+
+        if len(code) == 1 and code.isprintable():
+            if is_pretrain:
+                self.train_steps_input += code
+                self.train_steps_error = None
+            else:
+                self.post_steps_input += code
+                self.post_steps_error = None
+        return None
 
     def _adjust_train_field(self, delta: int) -> None:
         idx = self.train_field_index
@@ -356,8 +482,10 @@ class TUIState:
         elif idx == 2:
             total = len(self.datasets) + 1
             self.train_dataset_idx = (self.train_dataset_idx + delta) % total
-        elif idx == 3:
-            self.train_steps_idx = (self.train_steps_idx + delta) % len(PRETRAIN_STEPS_OPTIONS)
+        elif idx == _TRAIN_STEPS_ROW:
+            self.train_steps = _cycle_step_preset(self.train_steps, PRETRAIN_STEPS_OPTIONS, delta)
+            self.train_steps_input = str(self.train_steps)
+            self.train_steps_error = None
         elif idx == 4:
             self.train_batch_idx = (self.train_batch_idx + delta) % len(BATCH_OPTIONS)
         elif idx == 5:
@@ -371,8 +499,10 @@ class TUIState:
             self.post_stage_idx = (self.post_stage_idx + delta) % len(POSTTRAIN_STAGE_OPTIONS)
         elif idx == 1 and self.runs:
             self.post_run_idx = (self.post_run_idx + delta) % len(self.runs)
-        elif idx == 2:
-            self.post_steps_idx = (self.post_steps_idx + delta) % len(POSTTRAIN_STEPS_OPTIONS)
+        elif idx == _POST_STEPS_ROW:
+            self.post_steps = _cycle_step_preset(self.post_steps, POSTTRAIN_STEPS_OPTIONS, delta)
+            self.post_steps_input = str(self.post_steps)
+            self.post_steps_error = None
         elif idx == 3:
             self.post_beta_idx = (self.post_beta_idx + delta) % len(DPO_BETA_OPTIONS)
         elif idx == 4:
@@ -409,6 +539,12 @@ class TUIState:
 
         if self.screen == Screen.PROMPT and self.prompt_editing:
             return self._handle_prompt_editing_key(code)
+
+        if self.screen == Screen.TRAIN and self.train_steps_editing:
+            return self._handle_steps_editing_key(code, is_pretrain=True)
+
+        if self.screen == Screen.POSTTRAIN and self.post_steps_editing:
+            return self._handle_steps_editing_key(code, is_pretrain=False)
 
         if code == "q":
             return TUIAction.QUIT
@@ -468,7 +604,12 @@ class TUIState:
         elif code == "Enter":
             if self.train_field_index == action_row:
                 return TUIAction.STOP_JOB if self.is_job_running() else TUIAction.START_PRETRAIN
-            self._adjust_train_field(1)
+            if self.train_field_index == _TRAIN_STEPS_ROW:
+                self._begin_steps_edit(is_pretrain=True)
+            else:
+                self._adjust_train_field(1)
+        elif self.train_field_index == _TRAIN_STEPS_ROW and len(code) == 1 and code in _DIRECT_STEPS_CHARS:
+            self._begin_steps_edit(is_pretrain=True, initial_char=code)
         return None
 
     def _handle_posttrain_key(self, code: str) -> TUIAction | None:
@@ -488,10 +629,19 @@ class TUIState:
                 self._cycle_screen(1)
             else:
                 self._adjust_posttrain_field(1)
-        elif code in (" ", "Enter"):
+        elif code == " ":
             if self.post_field_index == action_row:
                 return TUIAction.STOP_JOB if self.is_job_running() else TUIAction.START_POSTTRAIN
             self._adjust_posttrain_field(1)
+        elif code == "Enter":
+            if self.post_field_index == action_row:
+                return TUIAction.STOP_JOB if self.is_job_running() else TUIAction.START_POSTTRAIN
+            if self.post_field_index == _POST_STEPS_ROW:
+                self._begin_steps_edit(is_pretrain=False)
+            else:
+                self._adjust_posttrain_field(1)
+        elif self.post_field_index == _POST_STEPS_ROW and len(code) == 1 and code in _DIRECT_STEPS_CHARS:
+            self._begin_steps_edit(is_pretrain=False, initial_char=code)
         return None
 
     def _handle_prompt_key(self, code: str) -> TUIAction | None:

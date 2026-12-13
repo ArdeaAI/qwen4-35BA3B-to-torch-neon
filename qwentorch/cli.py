@@ -5,7 +5,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig
+from qwentorch.config import GenerateConfig, PostTrainConfig, PretrainConfig, parse_positive_steps
 from qwentorch.engine.generate import generate_from_run
 from qwentorch.engine.posttrain import PostTrainStepMetrics, run_posttrain
 from qwentorch.engine.pretrain import PretrainStepMetrics, run_pretrain
@@ -15,13 +15,20 @@ _TOKENIZER_KINDS = ("char", "tiktoken")
 _POSTTRAIN_STAGES = ("sft", "dpo")
 
 
+def _positive_steps_arg(value: str) -> int:
+    try:
+        return parse_positive_steps(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def build_train_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="train", description="Pre-train a Qwen4-35B-A3B topology model from scratch.")
     parser.add_argument("--preset", choices=_MODEL_PRESETS, default="tiny", help="Model size preset (default: tiny).")
     parser.add_argument("--tokenizer", choices=_TOKENIZER_KINDS, default="char", help="Tokenizer backend (default: char).")
     parser.add_argument("--dataset", type=Path, default=None, help="Path to training text file (defaults to starter corpus in ./datasets/).")
     parser.add_argument("--slug", default="pretrain", help="Run slug appended to YYYYMMDD_HHMMSS- (default: pretrain).")
-    parser.add_argument("--steps", type=int, default=200, help="Total optimizer steps (default: 200).")
+    parser.add_argument("--steps", type=_positive_steps_arg, default=PretrainConfig.max_steps, help=f"Total optimizer steps (default: {PretrainConfig.max_steps}).")
     parser.add_argument("--batch-size", type=int, default=8, help="Batch size (default: 8).")
     parser.add_argument("--seq-len", type=int, default=128, help="Context sequence length (default: 128).")
     parser.add_argument("--lr", type=float, default=3e-4, help="Peak learning rate (default: 3e-4).")
@@ -50,7 +57,7 @@ def build_posttrain_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-run", default=None, help="Base run ID under ./models/ (defaults to latest run).")
     parser.add_argument("--dataset", type=Path, default=None, help="Path to SFT/DPO JSONL dataset.")
     parser.add_argument("--slug", default=None, help="Run slug (defaults to stage name).")
-    parser.add_argument("--steps", type=int, default=100, help="Total optimizer steps (default: 100).")
+    parser.add_argument("--steps", type=_positive_steps_arg, default=PostTrainConfig.max_steps, help=f"Total optimizer steps (default: {PostTrainConfig.max_steps}).")
     parser.add_argument("--batch-size", type=int, default=4, help="Batch size (default: 4).")
     parser.add_argument("--seq-len", type=int, default=128, help="Context sequence length (default: 128).")
     parser.add_argument("--lr", type=float, default=1e-4, help="Learning rate (default: 1e-4).")
@@ -60,10 +67,11 @@ def build_posttrain_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _format_pretrain_step(metrics: PretrainStepMetrics) -> str:
+def _format_pretrain_step(metrics: PretrainStepMetrics, *, max_steps: int) -> str:
+    step_width = max(4, len(str(max_steps)))
     val_part = f" | val_ce={metrics.val_ce_loss:.4f}" if metrics.val_ce_loss is not None else ""
     return (
-        f"step {metrics.step:4d} | loss={metrics.total_loss:.4f} (ce={metrics.ce_loss:.4f}, aux={metrics.aux_loss:.3f})"
+        f"step {metrics.step:{step_width}d}/{max_steps} | loss={metrics.total_loss:.4f} (ce={metrics.ce_loss:.4f}, aux={metrics.aux_loss:.3f})"
         f"{val_part} | ppl={metrics.perplexity:.2f} | lr={metrics.learning_rate:.2e} | tok/s={metrics.tokens_per_sec:.0f}"
     )
 
@@ -83,13 +91,19 @@ def train_main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         device=args.device,
     )
+    print(
+        f"Starting pre-training: preset={config.preset} | tokenizer={config.tokenizer} | steps={config.max_steps}"
+        f" | batch_size={config.batch_size} | seq_len={config.sequence_length} | device={config.device}",
+        flush=True,
+    )
     log_every = max(1, min(10, config.max_steps // 10 or 1))
 
     def _on_step(metrics: PretrainStepMetrics) -> None:
         if metrics.step == 1 or metrics.step == config.max_steps or metrics.val_ce_loss is not None or metrics.step % log_every == 0:
-            print(_format_pretrain_step(metrics), flush=True)
+            print(_format_pretrain_step(metrics, max_steps=config.max_steps), flush=True)
 
     result = run_pretrain(config, on_step=_on_step)
+    print(f"Completed steps: {result.final_step}/{config.max_steps}")
     print(f"Saved snapshot: {result.run_paths.model_dir}")
     print(f"Saved results:  {result.run_paths.results_dir}")
     for plot_path in result.plot_paths:
@@ -135,16 +149,17 @@ def prompt_main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _format_posttrain_step(metrics: PostTrainStepMetrics) -> str:
+def _format_posttrain_step(metrics: PostTrainStepMetrics, *, max_steps: int) -> str:
+    step_width = max(4, len(str(max_steps)))
     if metrics.stage == "dpo":
         margin = metrics.reward_margin if metrics.reward_margin is not None else 0.0
         acc = metrics.preference_accuracy if metrics.preference_accuracy is not None else 0.0
         return (
-            f"step {metrics.step:4d} [dpo] | loss={metrics.total_loss:.4f} (dpo={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
+            f"step {metrics.step:{step_width}d}/{max_steps} [dpo] | loss={metrics.total_loss:.4f} (dpo={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
             f" | margin={margin:+.3f} | acc={acc:.2%} | lr={metrics.learning_rate:.2e}"
         )
     return (
-        f"step {metrics.step:4d} [sft] | loss={metrics.total_loss:.4f} (ce={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
+        f"step {metrics.step:{step_width}d}/{max_steps} [sft] | loss={metrics.total_loss:.4f} (ce={metrics.primary_loss:.4f}, aux={metrics.aux_loss:.3f})"
         f" | grad={metrics.grad_norm:.2f} | lr={metrics.learning_rate:.2e}"
     )
 
@@ -164,11 +179,15 @@ def posttrain_main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed,
         device=args.device,
     )
+    print(
+        f"Starting {config.stage} post-training: steps={config.max_steps} | batch_size={config.batch_size} | seq_len={config.sequence_length} | device={config.device}",
+        flush=True,
+    )
     log_every = max(1, min(10, config.max_steps // 10 or 1))
 
     def _on_step(metrics: PostTrainStepMetrics) -> None:
         if metrics.step == 1 or metrics.step == config.max_steps or metrics.step % log_every == 0:
-            print(_format_posttrain_step(metrics), flush=True)
+            print(_format_posttrain_step(metrics, max_steps=config.max_steps), flush=True)
 
     try:
         result = run_posttrain(config, on_step=_on_step)
@@ -176,6 +195,7 @@ def posttrain_main(argv: Sequence[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    print(f"Completed steps: {result.final_step}/{config.max_steps}")
     print(f"Base snapshot:  {result.base_run_id}")
     print(f"Saved snapshot: {result.run_paths.model_dir}")
     print(f"Saved results:  {result.run_paths.results_dir}")
