@@ -10,6 +10,7 @@ OutputGateType = Literal["sigmoid", "silu"]
 PostTrainStage = Literal["sft", "dpo"]
 TokenizerKind = Literal["tiktoken", "char"]
 ModelPreset = Literal["qwen4-35b-a3b", "small", "tiny", "micro"]
+GDMMode = Literal["none", "gradient_delta", "gradient_additive", "token_delta"]
 
 
 def build_hybrid_layer_types(num_hidden_layers: int, full_attention_interval: int) -> tuple[LayerType, ...]:
@@ -108,6 +109,16 @@ class Qwen4Config:
     mtp_num_hidden_layers: int = 1
     mtp_use_dedicated_embeddings: bool = False
 
+    # Opt-in Closed-Form Gradient-Delta Memory (GDM) head (disabled by default)
+    gdm_mode: GDMMode = "none"
+    gdm_num_key_heads: int | None = None
+    gdm_num_value_heads: int | None = None
+    gdm_key_head_dim: int | None = None
+    gdm_value_head_dim: int | None = None
+    gdm_base_loss_weight: float = 0.25
+    gdm_chunk_size: int = 64
+    gdm_top_k_expectation: int | None = None
+
     def __post_init__(self) -> None:
         if not self.layer_types:
             object.__setattr__(self, "layer_types", build_hybrid_layer_types(self.num_hidden_layers, self.full_attention_interval))
@@ -117,6 +128,7 @@ class Qwen4Config:
         self._validate_linear_attention()
         self._validate_residual_and_moe()
         self._validate_ple_and_mtp()
+        self._validate_gdm()
 
     def _validate_core_dimensions(self) -> None:
         if self.vocab_size <= 0:
@@ -230,6 +242,44 @@ class Qwen4Config:
                 raise ValueError(f"split_ngram_parts must be positive, got {self.split_ngram_parts}.")
         if self.mtp_num_hidden_layers < 0:
             raise ValueError(f"mtp_num_hidden_layers must be >= 0, got {self.mtp_num_hidden_layers}.")
+
+    def _validate_gdm(self) -> None:
+        valid_modes = ("none", "gradient_delta", "gradient_additive", "token_delta")
+        if self.gdm_mode not in valid_modes:
+            raise ValueError(f"Unsupported gdm_mode {self.gdm_mode!r}; expected one of {valid_modes}.")
+        if self.gdm_base_loss_weight < 0.0:
+            raise ValueError(f"gdm_base_loss_weight must be non-negative, got {self.gdm_base_loss_weight}.")
+        if self.gdm_chunk_size <= 0:
+            raise ValueError(f"gdm_chunk_size must be positive, got {self.gdm_chunk_size}.")
+        if self.gdm_top_k_expectation is not None and self.gdm_top_k_expectation <= 0:
+            raise ValueError(f"gdm_top_k_expectation must be positive when set, got {self.gdm_top_k_expectation}.")
+
+        k_heads = self.effective_gdm_num_key_heads
+        v_heads = self.effective_gdm_num_value_heads
+        k_dim = self.effective_gdm_key_head_dim
+        v_dim = self.effective_gdm_value_head_dim
+        if k_heads <= 0 or v_heads <= 0:
+            raise ValueError("GDM head counts must be positive.")
+        if v_heads % k_heads != 0:
+            raise ValueError(f"effective_gdm_num_value_heads ({v_heads}) must be divisible by effective_gdm_num_key_heads ({k_heads}).")
+        if k_dim <= 0 or v_dim <= 0:
+            raise ValueError("GDM head dimensions must be positive.")
+
+    @property
+    def effective_gdm_num_key_heads(self) -> int:
+        return self.linear_num_key_heads if self.gdm_num_key_heads is None else self.gdm_num_key_heads
+
+    @property
+    def effective_gdm_num_value_heads(self) -> int:
+        return self.linear_num_value_heads if self.gdm_num_value_heads is None else self.gdm_num_value_heads
+
+    @property
+    def effective_gdm_key_head_dim(self) -> int:
+        return self.linear_key_head_dim if self.gdm_key_head_dim is None else self.gdm_key_head_dim
+
+    @property
+    def effective_gdm_value_head_dim(self) -> int:
+        return self.linear_value_head_dim if self.gdm_value_head_dim is None else self.gdm_value_head_dim
 
     @property
     def rotary_dim(self) -> int:
@@ -460,6 +510,8 @@ class PretrainConfig:
     save_interval: int = 50
     seed: int = 42
     device: str = "auto"
+    gdm_mode: GDMMode = "none"
+    gdm_base_loss_weight: float = 0.25
 
     def __post_init__(self) -> None:
         if isinstance(self.max_steps, bool) or self.max_steps <= 0:
@@ -480,6 +532,10 @@ class PretrainConfig:
             raise ValueError(f"grad_clip_norm must be non-negative, got {self.grad_clip_norm}.")
         if self.eval_interval <= 0 or self.save_interval <= 0:
             raise ValueError("eval_interval and save_interval must be positive.")
+        if self.gdm_mode not in ("none", "gradient_delta", "gradient_additive", "token_delta"):
+            raise ValueError(f"Unsupported gdm_mode {self.gdm_mode!r}.")
+        if self.gdm_base_loss_weight < 0.0:
+            raise ValueError(f"gdm_base_loss_weight must be non-negative, got {self.gdm_base_loss_weight}.")
 
 
 @dataclass(frozen=True)

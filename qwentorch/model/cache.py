@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from qwentorch.model.deltanet import DeltaNetState
+from qwentorch.model.gdm import GDMState
 from qwentorch.model.ple import PLELayerState
 from qwentorch.model.qsa import QSACacheState
 
@@ -14,6 +15,7 @@ class Qwen4HybridCache:
     deltanet_states: dict[int, DeltaNetState] = field(default_factory=dict)
     qsa_states: dict[int, QSACacheState] = field(default_factory=dict)
     ple_states: dict[int, PLELayerState] = field(default_factory=dict)
+    gdm_state: GDMState | None = None
     seen_tokens: int = 0
 
     def get_deltanet(self, layer_idx: int) -> DeltaNetState | None:
@@ -34,8 +36,15 @@ class Qwen4HybridCache:
     def set_ple(self, layer_idx: int, state: PLELayerState) -> None:
         self.ple_states[layer_idx] = state
 
+    def get_gdm(self) -> GDMState | None:
+        return self.gdm_state
+
+    def set_gdm(self, state: GDMState) -> None:
+        self.gdm_state = state
+
     def reset(self) -> None:
         self.deltanet_states.clear()
         self.qsa_states.clear()
         self.ple_states.clear()
+        self.gdm_state = None
         self.seen_tokens = 0

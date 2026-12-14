@@ -248,3 +248,126 @@ def render_dpo_plots(
     if moe_plot is not None:
         generated.append(moe_plot)
     return tuple(generated)
+
+
+_ARM_STYLES: dict[str, tuple[str, str, str]] = {
+    "baseline": ("Baseline (Qwen4)", "#4d4d4d", "--"),
+    "token_delta": ("Control A: Token-Delta (No Grad)", "#ff7f0e", "-."),
+    "gradient_additive": ("Control B: Grad-Additive (Clark '22)", "#d62728", ":"),
+    "gradient_delta": ("Ours: Gradient-Delta Memory", "#1f77b4", "-"),
+}
+
+
+def render_experiment_comparison_plots(
+    measurements: Mapping[str, Any],
+    output_dir: Path,
+) -> tuple[Path, ...]:
+    """Render multi-arm learning curves (vs step & wall-clock) and adaptation probe charts."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    generated: list[Path] = []
+    arm_order: list[str] = list(measurements.get("arms", []))
+    curves: Mapping[str, Any] = measurements.get("learning_curves", {})
+    probes: Mapping[str, Any] = measurements.get("aggregate", {})
+
+    # 1. Validation CE vs optimizer step and vs wall-clock seconds.
+    if curves:
+        fig_cmp = Figure(figsize=(11.5, 4.5))
+        ax_step = fig_cmp.add_subplot(1, 2, 1)
+        ax_time = fig_cmp.add_subplot(1, 2, 2)
+
+        for arm in arm_order:
+            arm_curve = curves.get(arm)
+            if not arm_curve:
+                continue
+            label, color, linestyle = _ARM_STYLES.get(arm, (arm, "#2ca02c", "-"))
+            steps = [int(x) for x in arm_curve["steps"]]
+            mean_ce = [float(x) for x in arm_curve["mean_val_ce"]]
+            std_ce = [float(x) for x in arm_curve["std_val_ce"]]
+            mean_time = [float(x) for x in arm_curve["mean_elapsed_sec"]]
+
+            ax_step.plot(steps, mean_ce, label=label, color=color, linestyle=linestyle, linewidth=2.0)
+            ax_step.fill_between(
+                steps,
+                [m - s for m, s in zip(mean_ce, std_ce, strict=True)],
+                [m + s for m, s in zip(mean_ce, std_ce, strict=True)],
+                color=color,
+                alpha=0.14,
+            )
+
+            ax_time.plot(mean_time, mean_ce, label=label, color=color, linestyle=linestyle, linewidth=2.0)
+            ax_time.fill_between(
+                mean_time,
+                [m - s for m, s in zip(mean_ce, std_ce, strict=True)],
+                [m + s for m, s in zip(mean_ce, std_ce, strict=True)],
+                color=color,
+                alpha=0.14,
+            )
+
+        ax_step.set_title("Held-Out Validation CE vs. Optimizer Step")
+        ax_step.set_xlabel("Optimizer Step")
+        ax_step.set_ylabel("Validation CE (nats/token)")
+        ax_step.grid(True, alpha=0.3)
+        ax_step.legend(loc="best", fontsize=8)
+
+        ax_time.set_title("Held-Out Validation CE vs. Wall-Clock Time")
+        ax_time.set_xlabel("Elapsed Training Time (s)")
+        ax_time.set_ylabel("Validation CE (nats/token)")
+        ax_time.grid(True, alpha=0.3)
+        ax_time.legend(loc="best", fontsize=8)
+
+        generated.append(_save_figure(fig_cmp, output_dir / "comparison_curves.png"))
+
+    # 2. Zero-shot adaptation probes: repetition stability, state norm saturation, and belief revision.
+    if probes:
+        fig_probes = Figure(figsize=(15.0, 4.4))
+        ax_rep = fig_probes.add_subplot(1, 3, 1)
+        ax_norm = fig_probes.add_subplot(1, 3, 2)
+        ax_over = fig_probes.add_subplot(1, 3, 3)
+
+        has_norm_data = False
+        for arm in arm_order:
+            arm_agg = probes.get(arm)
+            if not arm_agg:
+                continue
+            label, color, linestyle = _ARM_STYLES.get(arm, (arm, "#2ca02c", "-"))
+
+            rep_curve = arm_agg.get("repetition_ce_curve_mean")
+            if rep_curve:
+                occs = list(range(1, len(rep_curve) + 1))
+                ax_rep.plot(occs, rep_curve, marker="o", markersize=3.5, label=label, color=color, linestyle=linestyle, linewidth=1.9)
+
+            norm_curve = arm_agg.get("repetition_state_norm_curve_mean")
+            if norm_curve:
+                has_norm_data = True
+                occs_n = list(range(1, len(norm_curve) + 1))
+                ax_norm.plot(occs_n, norm_curve, marker="s", markersize=3.5, label=label, color=color, linestyle=linestyle, linewidth=1.9)
+
+            over_curve = arm_agg.get("overwrite_post_flip_curve_mean")
+            if over_curve:
+                occs_o = list(range(1, len(over_curve) + 1))
+                ax_over.plot(occs_o, over_curve, marker="^", markersize=4.0, label=label, color=color, linestyle=linestyle, linewidth=1.9)
+
+        ax_rep.set_title("Repetition Stability (Open-Loop Overshoot Probe)")
+        ax_rep.set_xlabel("Occurrence Index n")
+        ax_rep.set_ylabel("Target CE (nats/token)")
+        ax_rep.grid(True, alpha=0.3)
+        ax_rep.legend(loc="best", fontsize=7.5)
+
+        ax_norm.set_title("Fast-Weight State Norm ||M_t||_F vs. Repetition")
+        ax_norm.set_xlabel("Occurrence Index n")
+        ax_norm.set_ylabel("Mean Head Frobenius Norm")
+        ax_norm.grid(True, alpha=0.3)
+        if has_norm_data:
+            ax_norm.legend(loc="best", fontsize=7.5)
+        else:
+            ax_norm.text(0.5, 0.5, "No fast-weight state arms", ha="center", va="center", transform=ax_norm.transAxes)
+
+        ax_over.set_title("Belief Revision (Post-Flip Target B Recovery)")
+        ax_over.set_xlabel("Post-Flip Occurrence Index")
+        ax_over.set_ylabel("New Target CE (nats/token)")
+        ax_over.grid(True, alpha=0.3)
+        ax_over.legend(loc="best", fontsize=7.5)
+
+        generated.append(_save_figure(fig_probes, output_dir / "adaptation_probes.png"))
+
+    return tuple(generated)

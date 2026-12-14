@@ -25,6 +25,7 @@ app = "qwentorch.main:main"
 train = "qwentorch.cli:train_main"
 prompt = "qwentorch.cli:prompt_main"
 posttrain = "qwentorch.cli:posttrain_main"
+experiment = "qwentorch.experiment:main"
 # uv run poe lint
 # uv run poe format
 # uv run poe types
@@ -36,6 +37,7 @@ app = "app"
 train = "train"
 prompt = "prompt"
 posttrain = "posttrain"
+experiment = "experiment"
 lint = "ruff check ."
 format = "ruff format ."
 types = "ty check"

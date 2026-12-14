@@ -13,6 +13,7 @@ from qwentorch.engine.pretrain import PretrainStepMetrics, run_pretrain
 _MODEL_PRESETS = ("tiny", "small", "micro", "qwen4-35b-a3b")
 _TOKENIZER_KINDS = ("char", "tiktoken")
 _POSTTRAIN_STAGES = ("sft", "dpo")
+_GDM_MODES = ("none", "gradient_delta", "gradient_additive", "token_delta")
 
 
 def _positive_steps_arg(value: str) -> int:
@@ -35,6 +36,8 @@ def build_train_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-lr", type=float, default=3e-5, help="Minimum cosine learning rate (default: 3e-5).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42).")
     parser.add_argument("--device", default="auto", help="Execution device: auto, mps, cuda, or cpu (default: auto).")
+    parser.add_argument("--gdm-mode", choices=_GDM_MODES, default="none", help="Opt-in Gradient-Delta Memory mode (default: none).")
+    parser.add_argument("--gdm-base-loss-weight", type=float, default=0.25, help="Auxiliary base-logits CE weight when GDM is enabled (default: 0.25).")
     return parser
 
 
@@ -90,6 +93,8 @@ def train_main(argv: Sequence[str] | None = None) -> int:
         min_learning_rate=args.min_lr,
         seed=args.seed,
         device=args.device,
+        gdm_mode=args.gdm_mode,
+        gdm_base_loss_weight=args.gdm_base_loss_weight,
     )
     print(
         f"Starting pre-training: preset={config.preset} | tokenizer={config.tokenizer} | steps={config.max_steps}"

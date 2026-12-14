@@ -9,6 +9,7 @@ from torch import Tensor, nn
 from qwentorch.config import LayerType, Qwen4Config
 from qwentorch.model.cache import Qwen4HybridCache
 from qwentorch.model.deltanet import Qwen4GatedDeltaNet
+from qwentorch.model.gdm import GradientDeltaMemory
 from qwentorch.model.moe import Qwen4Experts, Qwen4SparseMoeBlock, Qwen4TopKRouter, load_balancing_loss_func
 from qwentorch.model.norms import Qwen4RMSNorm, Qwen4RMSNormGated
 from qwentorch.model.ple import Qwen4PLELayer
@@ -37,6 +38,7 @@ class Qwen4CausalLMOutput:
     mtp_loss: Tensor | None = None
     router_logits: tuple[Tensor, ...] = ()
     cache: Qwen4HybridCache | None = None
+    base_ce_loss: Tensor | None = None
 
 
 class Qwen4DecoderLayer(nn.Module):
@@ -243,8 +245,14 @@ class Qwen4ForCausalLM(nn.Module):
         self.model = Qwen4TextModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.mtp_layers = nn.ModuleList([Qwen4MTPLayer(config, depth_idx=idx) for idx in range(config.mtp_num_hidden_layers)])
+        self.gdm: GradientDeltaMemory | None = None
 
+        # Initialize the base architecture before constructing opt-in GDM so baseline and
+        # GDM arms share identical initial backbone/head weights under the same RNG seed.
         self.apply(self._init_weights)
+        if config.gdm_mode != "none":
+            self.gdm = GradientDeltaMemory(config)
+            self.gdm.apply(self._init_weights)
         if config.tie_word_embeddings:
             self.lm_head.weight = self.model.embed_tokens.weight
 
@@ -274,6 +282,8 @@ class Qwen4ForCausalLM(nn.Module):
                 module.A_log.copy_(torch.empty(module.num_v_heads, device=module.A_log.device).uniform_(0.01, 16.0).log_())
         elif isinstance(module, Qwen4PLELayer):
             nn.init.zeros_(module.conv1d.weight)
+        elif isinstance(module, GradientDeltaMemory):
+            module.reset_special_parameters()
 
     def _compute_mtp_loss(
         self,
@@ -340,9 +350,27 @@ class Qwen4ForCausalLM(nn.Module):
             use_cache=use_cache,
             deterministic_indexer=deterministic_indexer,
         )
-        logits = self.lm_head(backbone_out.last_hidden_state)
+        base_logits = self.lm_head(backbone_out.last_hidden_state)
+        active_cache = backbone_out.cache
+
+        if self.gdm is not None:
+            delta_h, next_gdm_state = self.gdm(
+                backbone_out.last_hidden_state,
+                input_ids,
+                base_logits,
+                self.lm_head.weight,
+                attention_mask=attention_mask,
+                state=active_cache.get_gdm() if active_cache is not None else None,
+                return_state=active_cache is not None,
+            )
+            if active_cache is not None and next_gdm_state is not None:
+                active_cache.set_gdm(next_gdm_state)
+            logits = self.lm_head(backbone_out.last_hidden_state + delta_h)
+        else:
+            logits = base_logits
 
         ce_loss: Tensor | None = None
+        base_ce_loss: Tensor | None = None
         aux_loss: Tensor | None = None
         mtp_loss: Tensor | None = None
         total_loss: Tensor | None = None
@@ -366,6 +394,16 @@ class Qwen4ForCausalLM(nn.Module):
             )
             total_loss = ce_loss + self.config.router_aux_loss_coef * aux_loss
 
+            if self.gdm is not None:
+                shift_base_logits = base_logits[:, :-1, :].contiguous()
+                base_ce_loss = F.cross_entropy(
+                    shift_base_logits.reshape(-1, self.config.vocab_size),
+                    shift_labels.reshape(-1),
+                    ignore_index=-100,
+                )
+                if self.config.gdm_base_loss_weight > 0.0:
+                    total_loss = total_loss + self.config.gdm_base_loss_weight * base_ce_loss
+
             mtp_loss = self._compute_mtp_loss(
                 backbone_out.last_hidden_state,
                 input_ids,
@@ -383,7 +421,8 @@ class Qwen4ForCausalLM(nn.Module):
             aux_loss=aux_loss,
             mtp_loss=mtp_loss,
             router_logits=backbone_out.router_logits,
-            cache=backbone_out.cache,
+            cache=active_cache,
+            base_ce_loss=base_ce_loss,
         )
 
     def parameter_breakdown(self) -> dict[str, int]:
@@ -399,6 +438,7 @@ class Qwen4ForCausalLM(nn.Module):
             "ple_ngram_table": 0,
             "ple_projections": 0,
             "mtp": 0,
+            "gdm": 0,
         }
         seen_ids: set[int] = set()
         for name, param in self.named_parameters():
@@ -406,7 +446,9 @@ class Qwen4ForCausalLM(nn.Module):
                 continue
             seen_ids.add(id(param))
             count = param.numel()
-            if name.startswith("mtp_layers."):
+            if name.startswith("gdm."):
+                buckets["gdm"] += count
+            elif name.startswith("mtp_layers."):
                 buckets["mtp"] += count
             elif name.startswith("model.embed_tokens."):
                 buckets["embeddings"] += count

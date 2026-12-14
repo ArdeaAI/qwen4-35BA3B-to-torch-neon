@@ -45,6 +45,7 @@ class PretrainStepMetrics:
     tokens_per_sec: float
     elapsed_sec: float
     expert_utilization: tuple[float, ...]
+    base_ce_loss: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -189,7 +190,13 @@ def _resolve_model_config(pretrain_config: PretrainConfig, tokenizer: Tokenizer,
     if override is not None:
         return override
     base = Qwen4Config.from_preset(pretrain_config.preset, vocab_size=tokenizer.vocab_size)
-    return replace(base, bos_token_id=tokenizer.bos_token_id, eos_token_id=tokenizer.eos_token_id)
+    return replace(
+        base,
+        bos_token_id=tokenizer.bos_token_id,
+        eos_token_id=tokenizer.eos_token_id,
+        gdm_mode=pretrain_config.gdm_mode,
+        gdm_base_loss_weight=pretrain_config.gdm_base_loss_weight,
+    )
 
 
 def run_pretrain(
@@ -310,6 +317,7 @@ def run_pretrain(
                 tokens_per_sec=tokens_per_step / step_elapsed,
                 elapsed_sec=now - start_time,
                 expert_utilization=tuple(round(float(x), 6) for x in util_tensor.cpu().tolist()),
+                base_ce_loss=float(out.base_ce_loss.item()) if out.base_ce_loss is not None else None,
             )
             last_metrics = metrics
             row_dict = metrics.to_dict()
@@ -352,6 +360,7 @@ def run_pretrain(
         "run_id": run_paths.run_id,
         "stage": "pretrain",
         "preset": pretrain_config.preset,
+        "gdm_mode": resolved_model_config.gdm_mode,
         "tokenizer": tokenizer.kind,
         "vocab_size": tokenizer.vocab_size,
         "dataset_path": str(dataset_path),

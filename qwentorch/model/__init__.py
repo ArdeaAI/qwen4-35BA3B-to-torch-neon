@@ -15,6 +15,12 @@ from qwentorch.model.deltanet import (
     chunk_gated_delta_rule,
     recurrent_gated_delta_rule,
 )
+from qwentorch.model.gdm import (
+    GDMState,
+    GradientDeltaMemory,
+    chunk_additive_linear_rule,
+    recurrent_additive_linear_rule,
+)
 from qwentorch.model.moe import (
     Qwen4Experts,
     Qwen4MLP,
@@ -37,6 +43,8 @@ from qwentorch.model.rope import Qwen4RotaryEmbedding, apply_rotary_pos_emb, rot
 
 __all__ = [
     "DeltaNetState",
+    "GDMState",
+    "GradientDeltaMemory",
     "PLELayerState",
     "QSACacheState",
     "Qwen4CausalLMOutput",
@@ -62,11 +70,13 @@ __all__ = [
     "apply_rotary_pos_emb",
     "build_compression_mask",
     "build_selection_mask",
+    "chunk_additive_linear_rule",
     "chunk_gated_delta_rule",
     "compute_expert_utilization",
     "expand_hyper_streams",
     "inject_hyper_residual",
     "load_balancing_loss_func",
+    "recurrent_additive_linear_rule",
     "recurrent_gated_delta_rule",
     "rotate_half",
 ]
